@@ -1,86 +1,95 @@
-# LineBot 1m Square (Arduino Nano)
+# LineBot 1m Straight (Arduino Nano)
 
-This project drives a 2-wheel differential robot using encoder-based velocity control.  
-The current sketch (`LineBot_1m_Straight.ino`) runs a repeating pattern:
-- Drive forward for about 1 meter
-- Turn left about 90 degrees
-- Repeat continuously
+This project controls a 2-wheel differential robot with encoder feedback to run a straight-line cycle:
+- Forward ~1 meter
+- Short pause
+- Reverse ~1 meter
+- Stop
 
-## Pin Setup
+Main sketch: `LineBot_1m_Straight/LineBot_1m_Straight.ino`
 
-### Motor Driver Pins
+## Current Status
+
+- Endpoint stall behavior is largely fixed.
+- Straightness is improved but still has residual curve drift (small persistent A/B mismatch).
+- Static trim sweeps were not robust by themselves.
+- Next planned improvement is structural: add integral bias rejection to sync control.
+
+See `PROJECT SUMMARY.MD` for full tuning history and next-session plan.
+
+## Hardware Pins
+
+### Motor driver
 - `AN1` (D9): Motor A PWM
 - `AN2` (D8): Motor A direction
 - `BN1` (D11): Motor B PWM
 - `BN2` (D12): Motor B direction
-- `STBY` (D10): Driver standby/enable (set HIGH in setup)
-- `LED1` (D6): Status LED pin (declared, currently unused by logic)
+- `STBY` (D10): Driver enable (HIGH)
 
-### Encoder Pins
-- `ENC_A_A` (D2 / INT0): Encoder A channel A interrupt input
-- `ENC_A_B` (D4): Encoder A channel B direction sense
-- `ENC_B_A` (D3 / INT1): Encoder B channel A interrupt input
-- `ENC_B_B` (D5): Encoder B channel B direction sense
+### Encoders
+- `ENC_A_A` (D2 / INT0): Encoder A channel A
+- `ENC_A_B` (D4): Encoder A channel B
+- `ENC_B_A` (D3 / INT1): Encoder B channel A
+- `ENC_B_B` (D5): Encoder B channel B
 
-## How the Project Works
+## Control Overview
 
-## 1) Motion State Machine
-The loop has two states:
-- `SQ_FORWARD`: both wheels target positive speed (`+200 ticks/s`)
-- `SQ_TURN`: left/right wheels target opposite speeds (`+200 / -200 ticks/s`) for in-place left turn
+Loop timing:
+- `CONTROL_MS = 10` (100 Hz control)
+- `LOG_MS = 50` (CSV telemetry)
 
-Timing constants:
-- `FORWARD_MS = 17300` (approx. 1 meter for this robot calibration)
-- `TURN_MS = 2200` (approx. 90 degrees)
+Controller layers:
+- Trapezoidal speed profile (`V_MAX_TPS`, `A_MAX_TPS2`)
+- Wheel-speed PI + feedforward
+- Cross-coupled straightness sync (`mismatchDist`, `mismatchRate`)
+- Near-end creep + stall guard logic
+- PWM slew limiting and launch-region feedforward adjustment
 
-## 2) Encoder Measurement
-Encoder counts are updated in interrupt service routines (ISRs) on D2 and D3 rising edges.  
-Each control cycle reads count deltas to estimate wheel velocity in ticks/second.
+## Important Tunables (Current)
 
-## 3) 100 Hz Velocity Control
-The control loop runs every `CONTROL_MS = 10` ms (100 Hz):
-- Requested state-machine target (`target*_tps`) is ramped into `set*_tps` to avoid jerk
-- Measured speed is smoothed (moving window + low-pass filter)
-- PI controller corrects error (`setpoint - measured`)
-- Feedforward adds baseline PWM (`KV_FF * speed + KS_FF * sign`)
-- Output is clamped and slew-limited before motor command
+- Motion profile:
+  - `V_MAX_TPS = 460`
+  - `A_MAX_TPS2 = 1000`
+- Feedforward:
+  - `KV_Q10_FWD = 389`, `KV_Q10_REV = 481`
+  - `KV_Q10_FWD_LAUNCH = 320`
+  - `KS_FF_FWD = 24`, `KS_FF_REV = 30`
+  - `KS_FF_FWD_LAUNCH = 16`
+- Sync:
+  - `K_SYNC_NUM_P = 9`
+  - `K_SYNC_NUM_D = 7`
+  - `SYNC_LIMIT_TPS = 50`
+  - `HEADING_ACTIVE_TPS = 100`
+  - `STRAIGHT_TRIM_TPS = 1`
+- Endpoint handling:
+  - `CREEP_BAND_TICKS = 60`, `CREEP_TPS = 60`
+  - `STALL_GUARD_MAX_REMAIN = 80`
+  - `STALL_GUARD_MAX_CMD_TPS = 120`
+  - `STALL_GUARD_CYCLES = 120`
 
-This architecture reduces chatter/noise and makes motion smoother on resource-limited boards like the Arduino Nano.
+## Build and Upload
 
-## 4) Serial Debug Output
-Every `LOG_MS = 200` ms, serial output prints:
-- `SET` (ramped target speed)
-- `TPS` (measured speed)
-- `PWM` (applied motor command)
+Open `LineBot_1m_Straight/LineBot_1m_Straight.ino` in Arduino IDE.
 
-Baud rate: `38400`.
-
-## Key Tunables
-
-In `LineBot_1m_Straight.ino`, these are the main tuning knobs:
-- PI gains: `kp`, `ki`
-- Target ramp: `MAX_TPS_ACCEL`
-- Speed filter: `SPEED_LPF_ALPHA`
-- Feedforward: `KV_FF`, `KS_FF`
-- Minimum drive PWM: `PWM_MIN_DRIVE`
-- PWM slew limit: `PWM_SLEW_STEP`
-
-Suggested practical tuning order:
-1. `KS_FF` (ensure reliable motor start)
-2. `PWM_SLEW_STEP` (reduce jerk/chatter)
-3. `kp`, then `ki` (stability and tracking)
-4. `MAX_TPS_ACCEL` (transition aggressiveness)
-
-## Build/Upload
-
-Open `LineBot_1m_Straight.ino` in Arduino IDE and upload to an Arduino Nano.
-
-Typical Arduino IDE settings:
+Typical IDE settings:
 - Board: `Arduino Nano`
-- Processor: choose the correct bootloader variant for your Nano
-- Port: your connected COM port
+- Processor: correct Nano bootloader variant
+- Port: correct COM port
+- Baud (for logs): `38400`
 
-## Notes
+## Logging
 
-- The distance and turn timing constants are calibrated estimates and may need adjustment for wheel diameter, battery voltage, and floor friction.
-- The code assumes encoder polarity/direction sense as currently wired; if a wheel runs opposite, adjust encoder or motor direction logic accordingly.
+You can capture serial CSV logs with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/capture_log.ps1 -Port COM5 -Baud 38400 -OutDir logs
+```
+
+Change `COM5` to your actual port.
+
+## Next Technical Direction
+
+To improve straightness reliably:
+- Stop relying on larger static trim sweeps.
+- Add a small integral term to straightness sync (with clamp and anti-windup) to reject persistent bias.
+- Re-test repeatability across multiple back-to-back runs.
