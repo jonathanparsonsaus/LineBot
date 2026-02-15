@@ -1,0 +1,7 @@
+.arduino-build/
+.arduino15/
+.tools/
+
+# Common temporary files
+*.tmp
+*.log
